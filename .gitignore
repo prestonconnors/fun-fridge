@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# Machine-specific settings, credentials, and runtime output.
+.local/
+.env
+.env.*
+bus_key
+*.key
+*.pem
+*.log

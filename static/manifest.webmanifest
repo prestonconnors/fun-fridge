@@ -1,0 +1,28 @@
+{
+  "id": "/fridge/",
+  "name": "Preston and Kathy's Fun Fridge",
+  "short_name": "Fun Fridge",
+  "description": "Weather, nearby MTA bus arrivals, and photos from Fridge Pics.",
+  "start_url": "/fridge/?source=installed",
+  "scope": "/fridge/",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "landscape",
+  "background_color": "#070b12",
+  "theme_color": "#070b12",
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "/fridge/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/fridge/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

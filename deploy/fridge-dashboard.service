@@ -1,0 +1,45 @@
+[Unit]
+Description=Sutton Place fridge dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=preston
+Group=preston
+WorkingDirectory=/home/preston/fridge-dashboard
+Environment=MTA_BUS_KEY_FILE=/home/preston/transit_timer/bus_key
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/preston/fridge-dashboard/.venv/bin/gunicorn --config /home/preston/fridge-dashboard/gunicorn.conf.py wsgi:app
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+UMask=0077
+
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHome=tmpfs
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+BindReadOnlyPaths=/home/preston/fridge-dashboard
+BindReadOnlyPaths=/home/preston/transit_timer/bus_key
+InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

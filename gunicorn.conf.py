@@ -1,0 +1,9 @@
+bind = "127.0.0.1:10930"
+workers = 1
+threads = 4
+worker_class = "gthread"
+timeout = 20
+keepalive = 5
+accesslog = "-"
+errorlog = "-"
+loglevel = "info"
