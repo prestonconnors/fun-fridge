@@ -109,6 +109,58 @@ test("photo discovery runs once per day while existing photos keep rotating", as
   assert.equal(slides.length, 4);
 });
 
+test("cached server lists do not start a second 24-hour wait on the tablet", async () => {
+  const { show, slides, state } = harness([["a", 1600, 900], ["b", 1600, 900]]);
+  state.catalog = { status: "ok", refresh_after_seconds: 450, photos: [{ id: "a", url: "photos/a" }] };
+  await show.showNext();
+  state.now = 449_999;
+  await show.showNext();
+  assert.equal(state.catalogRequests, 1);
+  state.catalog = { status: "ok", refresh_after_seconds: 86400, photos: [{ id: "b", url: "photos/b" }] };
+  state.now = 450_000;
+  await show.showNext();
+  assert.equal(state.catalogRequests, 2);
+  assert.deepEqual(slides.at(-1), ["b"]);
+  assert.equal(show.nextRefresh, state.now + 24 * 60 * 60_000);
+});
+
+test("new photos appear before the remaining old queue without losing old photos", async () => {
+  const { show, slides, state } = harness(["a", "b", "c", "d", "e"].map(id => [id, 1600, 900]));
+  const allPhotos = state.catalog.photos;
+  state.catalog = { status: "ok", photos: allPhotos.slice(0, 3) };
+  await show.showNext();
+  state.catalog = { status: "ok", photos: allPhotos };
+  state.now = 24 * 60 * 60_000;
+  for (let i = 0; i < 4; i++) await show.showNext();
+  assert.deepEqual(slides, [["a"], ["d"], ["e"], ["b"], ["c"]]);
+});
+
+test("queued photos use refreshed URLs after the daily catalogue update", async () => {
+  const { show, state } = harness([["a", 1600, 900], ["b", 1600, 900]]);
+  const urls = [];
+  show.loadImage = async photo => {
+    urls.push(photo.url);
+    return { naturalWidth: 1600, naturalHeight: 900 };
+  };
+  await show.showNext();
+  state.catalog = { status: "ok", photos: [{ id: "b", url: "photos/b-new" }] };
+  state.now = 24 * 60 * 60_000;
+  await show.showNext();
+  assert.equal(urls.at(-1), "photos/b-new");
+});
+
+test("a stale server list is retried soon instead of being cached for another day", async () => {
+  const { show, state } = harness([["a", 1600, 900]]);
+  state.catalog.status = "stale";
+  await show.showNext();
+  assert.equal(show.photos.length, 1);
+  assert.equal(show.nextRefresh, 30_000);
+  state.now = 30_000;
+  state.catalog.status = "ok";
+  await show.showNext();
+  assert.equal(state.catalogRequests, 2);
+});
+
 test("shuffling preserves all photos and avoids repeating the preceding slide first", () => {
   const photos = ["a", "b", "c", "d"].map(id => ({ id }));
   const shuffled = shufflePhotos(photos, ["a", "b"], () => 0.5);

@@ -4,7 +4,6 @@ from urllib.parse import urlparse
 import pytest
 
 from fridge_dashboard.app import create_app
-from fridge_dashboard.cache import LastGoodCache
 from fridge_dashboard.photos import DrivePhotos, PhotoNotFound, PhotoUnavailable, direct_photo_url, parse_folder
 
 
@@ -71,7 +70,7 @@ def test_provider_fetches_only_folder_metadata_and_refreshes_membership():
         requests.append(url)
         return Response(folder_html(members))
 
-    provider = DrivePhotos(FOLDER, get=get, catalog_cache=LastGoodCache(300, clock=lambda: now))
+    provider = DrivePhotos(FOLDER, get=get, clock=lambda: now)
     first = provider.catalog()
     assert_direct_url(first["photos"][0]["url"], PHOTO_A)
     assert_direct_url(provider.photo_url(PHOTO_A), PHOTO_A)
@@ -80,7 +79,7 @@ def test_provider_fetches_only_folder_metadata_and_refreshes_membership():
     with pytest.raises(PhotoNotFound):
         provider.photo_url(PHOTO_B)
     members[:] = [PHOTO_B]
-    now += timedelta(minutes=6)
+    now += timedelta(days=1, minutes=1)
     assert [photo["id"] for photo in provider.catalog()["photos"]] == [PHOTO_B]
     with pytest.raises(PhotoNotFound):
         provider.photo_url(PHOTO_A)
@@ -97,37 +96,34 @@ def test_provider_keeps_last_good_listing_during_temporary_drive_failure():
             raise TimeoutError("Drive offline")
         return Response(folder_html((PHOTO_A,)))
 
-    provider = DrivePhotos(FOLDER, get=get, catalog_cache=LastGoodCache(300, clock=lambda: now))
+    provider = DrivePhotos(FOLDER, get=get, clock=lambda: now)
     first = provider.catalog()
     failing = True
-    now += timedelta(minutes=6)
+    now += timedelta(days=1, minutes=1)
     result = provider.catalog()
     assert result["status"] == "stale"
     assert result["photos"] == first["photos"]
+    assert result["refresh_after_seconds"] == 30
 
 
-def test_default_provider_checks_google_folder_only_once_per_day(monkeypatch):
+def test_default_provider_checks_google_folder_once_per_day_and_exposes_remaining_cache_lifetime():
     now = datetime(2026, 9, 22, tzinfo=timezone.utc)
     requests = []
-    monkeypatch.setattr(
-        "fridge_dashboard.photos.LastGoodCache",
-        lambda ttl: LastGoodCache(ttl, clock=lambda: now),
-    )
 
     def get(url, **kwargs):
         assert url == "https://drive.google.com/embeddedfolderview"
         requests.append(url)
         return Response(folder_html())
 
-    provider = DrivePhotos(FOLDER, get=get)
-    provider.catalog()
+    provider = DrivePhotos(FOLDER, get=get, clock=lambda: now)
+    assert provider.catalog()["refresh_after_seconds"] == 86400
     now += timedelta(minutes=6)
-    provider.catalog()
-    now += timedelta(hours=24, minutes=-6, seconds=-1)
-    provider.catalog()
+    assert provider.catalog()["refresh_after_seconds"] == 86040
+    now += timedelta(hours=24, minutes=-6, seconds=-1.25)
+    assert provider.catalog()["refresh_after_seconds"] == 2
     assert len(requests) == 1
-    now += timedelta(seconds=1)
-    provider.catalog()
+    now += timedelta(seconds=1.25)
+    assert provider.catalog()["refresh_after_seconds"] == 86400
     assert len(requests) == 2
 
 
@@ -172,7 +168,9 @@ def test_folder_failure_does_not_fall_back_to_proxying_images():
         raise TimeoutError("Drive offline")
 
     client = create_app(object(), DrivePhotos(FOLDER, get=get)).test_client()
-    assert client.get("/api/photos").get_json() == {"status": "unavailable", "photos": [], "updated_at": None}
+    assert client.get("/api/photos").get_json() == {
+        "status": "unavailable", "photos": [], "updated_at": None, "refresh_after_seconds": 30,
+    }
     response = client.get(f"/photos/{PHOTO_A}")
     assert response.status_code == 503
     assert response.headers["Cache-Control"] == "no-store"
@@ -183,4 +181,6 @@ def test_unconfigured_photo_folder_does_not_make_network_requests():
         pytest.fail("Unconfigured photo folder must not make network requests")
 
     provider = DrivePhotos(get=get)
-    assert provider.catalog() == {"status": "unavailable", "photos": [], "updated_at": None}
+    assert provider.catalog() == {
+        "status": "unavailable", "photos": [], "updated_at": None, "refresh_after_seconds": 30,
+    }

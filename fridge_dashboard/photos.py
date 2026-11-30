@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from html.parser import HTMLParser
+from math import ceil
 import re
 from typing import Any, Callable
 
 import requests
 
-from .cache import LastGoodCache
+from .cache import LastGoodCache, utc_now
 
 
 CATALOG_TTL = 24 * 60 * 60
+CATALOG_RETRY_SECONDS = 30
 FILE_ID = re.compile(r"[A-Za-z0-9_-]{10,128}\Z")
 PHOTO_EXTENSION = re.compile(r"\.(?:jpe?g|png|webp|gif|heic|heif|avif|bmp|tiff?)$", re.I)
 
@@ -83,19 +86,28 @@ class DrivePhotos:
         *,
         get: Callable[..., Any] = requests.get,
         catalog_cache=None,
+        clock: Callable[[], datetime] = utc_now,
     ) -> None:
         if folder_id and not FILE_ID.fullmatch(folder_id):
             raise ValueError("Invalid photo folder ID")
         self._folder_id = folder_id
         self._get = get
-        self._catalog = catalog_cache or LastGoodCache(CATALOG_TTL)
+        self._clock = clock
+        self._catalog = catalog_cache or LastGoodCache(CATALOG_TTL, clock=clock)
 
     def catalog(self) -> dict[str, Any]:
         result = self._catalog.get(self._fetch_catalog)
+        refresh_after = CATALOG_RETRY_SECONDS
+        if result.status == "ok" and result.updated_at:
+            expires_at = result.updated_at + timedelta(seconds=CATALOG_TTL)
+            # A cached response must not start another full day of browser caching.
+            # Use a relative delay so the tablet's wall clock need not match the VPS.
+            refresh_after = max(1, min(CATALOG_TTL, ceil((expires_at - self._clock()).total_seconds())))
         return {
             "status": result.status,
             "photos": result.value or [],
             "updated_at": result.updated_at.isoformat() if result.updated_at else None,
+            "refresh_after_seconds": refresh_after,
         }
 
     def _fetch_catalog(self):

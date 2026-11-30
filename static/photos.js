@@ -6,6 +6,7 @@
   "use strict";
 
   const CATALOG_REFRESH_MS = 24 * 60 * 60_000;
+  const CATALOG_RETRY_MS = 30_000;
 
   function shufflePhotos(photos, previousIds = [], random = Math.random) {
     const shuffled = [...photos];
@@ -39,14 +40,22 @@
         if (catalog.status === "unavailable") throw new Error("Photo folder unavailable");
         const photos = catalog.photos || [];
         const oldIds = new Set(this.photos.map(photo => photo.id));
-        const newIds = new Set(photos.map(photo => photo.id));
-        this.queue = this.queue.filter(photo => newIds.has(photo.id));
-        this.queue.push(...shufflePhotos(photos.filter(photo => !oldIds.has(photo.id)), [], this.random));
+        const newPhotos = new Map(photos.map(photo => [photo.id, photo]));
+        const remaining = this.queue.filter(photo => newPhotos.has(photo.id)).map(photo => newPhotos.get(photo.id));
+        // Show newly discovered photos promptly without discarding the existing deck.
+        this.queue = [
+          ...shufflePhotos(photos.filter(photo => !oldIds.has(photo.id)), [], this.random),
+          ...remaining,
+        ];
         this.photos = photos;
         this.loaded.clear();
-        this.nextRefresh = this.clock() + CATALOG_REFRESH_MS;
+        const seconds = catalog.refresh_after_seconds;
+        const delay = Number.isFinite(seconds) && seconds > 0
+          ? Math.min(CATALOG_REFRESH_MS, Math.max(1_000, seconds * 1_000))
+          : CATALOG_REFRESH_MS;
+        this.nextRefresh = this.clock() + (catalog.status === "stale" ? Math.min(delay, CATALOG_RETRY_MS) : delay);
       } catch (error) {
-        this.nextRefresh = this.clock() + 30_000;
+        this.nextRefresh = this.clock() + CATALOG_RETRY_MS;
         if (!this.photos.length) throw error;
       }
     }
