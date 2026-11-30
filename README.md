@@ -2,9 +2,16 @@
 
 A three-screen, high-contrast departure dashboard for a Samsung Galaxy Tab A7 Lite in landscape mode. It combines Open-Meteo weather and recommendations, live MTA Bus Time arrivals, and photos from the shared Fridge Pics folder.
 
+Tap anywhere on the black **Tap to wake** screen to open Weather and fetch current
+departure information. Touch or keyboard activity extends the session. After ten
+minutes of inactivity, or when Chrome goes into the background, the dashboard goes
+back to sleep. Sleep pauses page rotation, arrival countdowns, data requests, and
+photo loading, and releases the screen wake lock so Android can turn off the display.
+If Android has already turned the display off, wake or unlock the tablet first.
+
 ## Photos
 
-The pages rotate Weather → Buses → Photos every 20 seconds. The Photos button jumps
+While awake, the pages rotate Weather → Buses → Photos every 20 seconds. The Photos button jumps
 directly to the pictures; **Next photos** shows another random selection. Landscape
 and square photos appear individually, and portrait photos are paired when another
 portrait is available in the shuffled deck. Photos use `object-fit: contain` so
@@ -18,7 +25,10 @@ or any photos. Without a folder configured, weather and buses still run and the
 Photos page reports that photos are unavailable.
 
 Add/remove photos directly in that folder; the catalog refreshes once every 24 hours
-(without changing slideshow rotation). Keep the folder and its photos viewable by anyone with the link. Only
+(without changing slideshow rotation). The tablet schedules its next check using
+the server's remaining cache lifetime, not a separate 24-hour timer. Newly discovered
+photos go ahead of the remaining old photos in the queue; the old photos are still
+shown afterward. Keep the folder and its photos viewable by anyone with the link. Only
 image files directly in this folder are included; subfolders and videos are ignored.
 
 The server reads only Drive's public embedded folder listing (no Google login or API
@@ -35,6 +45,7 @@ image policy allows Google's image hosts and sends no referrer. The folder listi
 is a public web page, not a versioned API; changes to Google's format may require a
 parser update. Catalog requests are independent of weather and transit, refresh
 once every 24 hours, and keep the last good listing during temporary Drive failures.
+Failed checks are retried after 30 seconds instead of delaying another day.
 
 Each bus card shows the three soonest catchable arrivals across its routes. The server
 requests all available stop visits and keeps later timed arrivals in its cache and API

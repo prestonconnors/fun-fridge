@@ -44,6 +44,8 @@ def test_index_references_only_local_assets():
     assert 'src="static/dashboard.js"' in body
     assert 'href="static/dashboard.css"' in body
     assert 'rel="manifest" href="static/manifest.webmanifest"' in body
+    assert 'id="wake-dashboard" type="button">Tap to wake</button>' in body
+    assert '<div class="dashboard-shell" hidden>' in body
     assert 'id="display-mode-button"' in body
     assert "HOME DASHBOARD" not in body
     assert 'class="topbar"' not in body
