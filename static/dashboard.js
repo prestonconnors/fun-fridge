@@ -3,19 +3,25 @@
 const NEW_YORK_TIMEZONE = "America/New_York";
 const REFRESH_INTERVAL_MS = 30_000;
 const ROTATION_INTERVAL_MS = 20_000;
+const IDLE_TIMEOUT_MS = 10 * 60_000;
 const SCREENS = ["weather", "buses", "photos"];
 const { arrivalTiming, selectReachableArrivals, formatUv, shouldShowAdviceIcon } = globalThis.FridgeDashboardCore;
 
 const state = {
   snapshot: null,
   activeScreen: "weather",
+  session: null,
+  idleTimer: null,
+  refreshTimer: null,
+  countdownTimer: null,
   rotationTimer: null,
   wakeLock: null,
-  wakeRequested: false,
   installPrompt: null,
 };
 
 const elements = {
+  wakeButton: document.getElementById("wake-dashboard"),
+  shell: document.querySelector(".dashboard-shell"),
   weatherLoading: document.getElementById("weather-loading"),
   weatherContent: document.getElementById("weather-content"),
   busGrid: document.getElementById("bus-grid"),
@@ -24,26 +30,50 @@ const elements = {
   displayModeLabel: document.getElementById("display-mode-label"),
 };
 
+async function fetchJson(path, signal, timeoutMs) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal.aborted) abort();
+  signal.addEventListener("abort", abort, { once: true });
+  const timeout = window.setTimeout(abort, timeoutMs);
+  try {
+    const response = await fetch(path, {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error("Dashboard request failed");
+    return await response.json();
+  } finally {
+    window.clearTimeout(timeout);
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 const photoSlideshow = new globalThis.FridgePhotos.PhotoSlideshow({
-  async loadCatalog() {
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 12_000);
-    try {
-      const response = await fetch("api/photos", { cache: "no-store", signal: controller.signal });
-      if (!response.ok) throw new Error("Photo folder unavailable");
-      return await response.json();
-    } finally {
-      window.clearTimeout(timeout);
-    }
+  loadCatalog(signal) {
+    return fetchJson("api/photos", signal, 12_000);
   },
-  loadImage(photo) {
+  loadImage(photo, signal) {
     return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new DOMException("Photo loading paused", "AbortError"));
+        return;
+      }
       const img = new Image();
-      const timeout = window.setTimeout(() => {
+      const cleanup = () => {
+        window.clearTimeout(timeout);
+        signal.removeEventListener("abort", abort);
         img.onload = img.onerror = null;
-        img.src = "";
-        reject(new Error("Photo timed out"));
-      }, 15_000);
+      };
+      const stop = error => {
+        cleanup();
+        img.removeAttribute("src");
+        reject(error);
+      };
+      const abort = () => stop(new DOMException("Photo loading paused", "AbortError"));
+      const timeout = window.setTimeout(() => stop(new Error("Photo timed out")), 15_000);
+      signal.addEventListener("abort", abort, { once: true });
       img.alt = "Photo from Fridge Pics";
       img.decoding = "async";
       img.referrerPolicy = "no-referrer";
@@ -51,13 +81,11 @@ const photoSlideshow = new globalThis.FridgePhotos.PhotoSlideshow({
       // Set this before src so cross-origin requests omit cookies/credentials.
       img.crossOrigin = "anonymous";
       img.onload = () => {
-        window.clearTimeout(timeout);
-        img.onload = img.onerror = null;
+        cleanup();
         resolve(img);
       };
       img.onerror = () => {
-        window.clearTimeout(timeout);
-        img.onload = img.onerror = null;
+        cleanup();
         reject(new Error("Photo unavailable"));
       };
       img.src = photo.url;
@@ -222,21 +250,16 @@ function arrivalRow(arrival, walkMinutes, now) {
 }
 
 async function fetchDashboard() {
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 9_000);
+  const session = state.session;
+  if (!session) return;
   try {
-    const response = await fetch("api/dashboard", {
-      cache: "no-store",
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error("Dashboard request failed");
-    const snapshot = await response.json();
+    const snapshot = await fetchJson("api/dashboard", session.signal, 9_000);
+    if (session.signal.aborted) return;
     state.snapshot = snapshot;
     renderWeather(snapshot.weather);
     renderTransit(snapshot.transit);
   } catch (_error) {
-    if (!state.snapshot) {
+    if (!session.signal.aborted && !state.snapshot) {
       elements.weatherLoading.textContent = "Dashboard data unavailable";
       elements.weatherLoading.classList.add("error");
       const message = document.createElement("div");
@@ -244,13 +267,11 @@ async function fetchDashboard() {
       message.textContent = "Dashboard data unavailable";
       elements.busGrid.replaceChildren(message);
     }
-  } finally {
-    window.clearTimeout(timeout);
   }
 }
 
 function switchScreen(name, { manual = false } = {}) {
-  if (!SCREENS.includes(name)) return;
+  if (!state.session || !SCREENS.includes(name)) return;
   state.activeScreen = name;
   document.querySelectorAll(".screen").forEach((screen) => {
     const active = screen.id === `${name}-screen`;
@@ -265,36 +286,45 @@ function switchScreen(name, { manual = false } = {}) {
   document.querySelectorAll(".page-dot").forEach((dot) => {
     dot.classList.toggle("is-active", dot.dataset.dot === name);
   });
-  if (name === "buses") photoSlideshow.prepare();
+  if (name === "buses") {
+    if (state.snapshot) renderTransit(state.snapshot.transit);
+    photoSlideshow.prepare();
+  }
   if (name === "photos") photoSlideshow.showNext();
   if (manual) scheduleRotation();
 }
 
 function scheduleRotation() {
   window.clearTimeout(state.rotationTimer);
-  if (document.hidden) return;
+  if (!state.session || document.hidden) return;
   state.rotationTimer = window.setTimeout(() => {
     switchScreen(SCREENS[(SCREENS.indexOf(state.activeScreen) + 1) % SCREENS.length]);
     scheduleRotation();
   }, ROTATION_INTERVAL_MS);
 }
 
-async function requestWakeLock() {
-  state.wakeRequested = true;
+async function requestWakeLock(session) {
   if (!("wakeLock" in navigator)) {
     elements.wakeState.textContent = "Use tablet screen timeout";
     return;
   }
   try {
-    state.wakeLock = await navigator.wakeLock.request("screen");
+    const lock = await navigator.wakeLock.request("screen");
+    if (session.signal.aborted) {
+      await lock.release();
+      return;
+    }
+    state.wakeLock = lock;
     elements.wakeState.textContent = "Screen kept awake";
     elements.wakeState.classList.add("is-awake");
-    state.wakeLock.addEventListener("release", () => {
+    lock.addEventListener("release", () => {
+      if (state.wakeLock !== lock) return;
+      state.wakeLock = null;
       elements.wakeState.classList.remove("is-awake");
       elements.wakeState.textContent = "Wake lock paused";
     });
   } catch (_error) {
-    elements.wakeState.textContent = "Use tablet screen timeout";
+    if (!session.signal.aborted) elements.wakeState.textContent = "Use tablet screen timeout";
   }
 }
 
@@ -360,6 +390,58 @@ function escapeHtml(value) {
   return span.innerHTML;
 }
 
+function resetIdleTimer() {
+  if (!state.session) return;
+  window.clearTimeout(state.idleTimer);
+  state.idleTimer = window.setTimeout(sleepDashboard, IDLE_TIMEOUT_MS);
+}
+
+function wakeDashboard() {
+  if (state.session || document.hidden) return;
+  state.session = new AbortController();
+  elements.shell.hidden = false;
+  elements.wakeButton.hidden = true;
+  // Present fresh departure information even if the previous visit was yesterday.
+  state.snapshot = null;
+  elements.weatherLoading.textContent = "Loading Sutton Place weather…";
+  elements.weatherLoading.classList.remove("is-hidden", "error");
+  elements.weatherContent.classList.add("is-hidden");
+  const loading = document.createElement("div");
+  loading.className = "loading-panel";
+  loading.textContent = "Loading live MTA arrivals…";
+  elements.busGrid.replaceChildren(loading);
+  photoSlideshow.resume();
+  switchScreen("weather");
+  document.querySelector('button[data-screen="weather"]').focus({ preventScroll: true });
+  resetIdleTimer();
+  scheduleRotation();
+  requestWakeLock(state.session);
+  fetchDashboard();
+  state.refreshTimer = window.setInterval(fetchDashboard, REFRESH_INTERVAL_MS);
+  state.countdownTimer = window.setInterval(() => {
+    if (state.activeScreen === "buses" && state.snapshot) renderTransit(state.snapshot.transit);
+  }, 15_000);
+}
+
+function sleepDashboard() {
+  if (!state.session) return;
+  state.session.abort();
+  state.session = null;
+  window.clearTimeout(state.idleTimer);
+  window.clearTimeout(state.rotationTimer);
+  window.clearInterval(state.refreshTimer);
+  window.clearInterval(state.countdownTimer);
+  photoSlideshow.pause();
+  const lock = state.wakeLock;
+  state.wakeLock = null;
+  if (lock) lock.release().catch(() => {});
+  elements.wakeState.classList.remove("is-awake");
+  elements.wakeState.textContent = "";
+  elements.shell.hidden = true;
+  elements.wakeButton.hidden = false;
+  if (!document.hidden) elements.wakeButton.focus({ preventScroll: true });
+}
+
 document.querySelectorAll(".nav-button").forEach((button) => {
   if (button.dataset.screen) {
     button.addEventListener("click", () => switchScreen(button.dataset.screen, { manual: true }));
@@ -368,6 +450,7 @@ document.querySelectorAll(".nav-button").forEach((button) => {
 
 elements.displayModeButton.addEventListener("click", requestDisplayMode);
 document.getElementById("next-photos").addEventListener("click", () => {
+  if (!state.session) return;
   photoSlideshow.showNext();
   scheduleRotation();
 });
@@ -386,31 +469,17 @@ window.addEventListener("appinstalled", () => {
 
 document.addEventListener("fullscreenchange", updateDisplayModeButton);
 
-document.addEventListener(
-  "pointerdown",
-  () => {
-    if (!state.wakeRequested) requestWakeLock();
-  },
-  { once: true },
-);
+elements.wakeButton.addEventListener("click", wakeDashboard);
+for (const event of ["pointerdown", "keydown", "click", "wheel"]) {
+  document.addEventListener(event, resetIdleTimer, { capture: true, passive: true });
+}
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) {
-    window.clearTimeout(state.rotationTimer);
-  } else {
-    scheduleRotation();
-    if (state.wakeRequested && (!state.wakeLock || state.wakeLock.released)) requestWakeLock();
-    fetchDashboard();
-  }
+  if (document.hidden) sleepDashboard();
+  else if (!state.session) elements.wakeButton.focus({ preventScroll: true });
 });
-
-window.setInterval(() => {
-  if (state.snapshot) renderTransit(state.snapshot.transit);
-}, 15_000);
-window.setInterval(fetchDashboard, REFRESH_INTERVAL_MS);
+window.addEventListener("pagehide", sleepDashboard);
 
 updateDisplayModeButton();
-switchScreen("weather");
-scheduleRotation();
-fetchDashboard();
-photoSlideshow.prepare();
+photoSlideshow.pause();
+if (!document.hidden) elements.wakeButton.focus({ preventScroll: true });

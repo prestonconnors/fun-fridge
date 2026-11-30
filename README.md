@@ -2,9 +2,16 @@
 
 A three-screen, high-contrast departure dashboard for a Samsung Galaxy Tab A7 Lite in landscape mode. It combines Open-Meteo weather and recommendations, live MTA Bus Time arrivals, and photos from the shared Fridge Pics folder.
 
+Tap anywhere on the black **Tap to wake** screen to open Weather and fetch current
+departure information. Touch or keyboard activity extends the session. After ten
+minutes of inactivity, or when Chrome goes into the background, the dashboard goes
+back to sleep. Sleep pauses page rotation, arrival countdowns, data requests, and
+photo loading, and releases the screen wake lock so Android can turn off the display.
+If Android has already turned the display off, wake or unlock the tablet first.
+
 ## Photos
 
-The pages rotate Weather → Buses → Photos every 20 seconds. The Photos button jumps
+While awake, the pages rotate Weather → Buses → Photos every 20 seconds. The Photos button jumps
 directly to the pictures; **Next photos** shows another random selection. Landscape
 and square photos appear individually, and portrait photos are paired when another
 portrait is available in the shuffled deck. Photos use `object-fit: contain` so

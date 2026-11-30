@@ -16,7 +16,8 @@
   <link rel="stylesheet" href="static/dashboard.css">
 </head>
 <body>
-  <div class="dashboard-shell">
+  <button class="wake-dashboard" id="wake-dashboard" type="button">Tap to wake</button>
+  <div class="dashboard-shell" hidden>
     <main class="screens" aria-live="polite">
       <section class="screen screen-weather is-active" id="weather-screen" aria-label="Weather and departure advice">
         <div class="loading-panel" id="weather-loading">Loading Sutton Place weather…</div>
@@ -118,7 +119,7 @@
         <span>Photos</span>
       </button>
       <a class="sources-link" href="about">Sources</a>
-      <div class="wake-state" id="wake-state">Tap once to keep screen awake</div>
+      <div class="wake-state" id="wake-state"></div>
     </nav>
   </div>
 

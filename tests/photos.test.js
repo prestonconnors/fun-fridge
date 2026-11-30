@@ -62,6 +62,69 @@ test("preloading shares one request and does not display the slide early", async
   assert.deepEqual(slides, [["a"]]);
 });
 
+test("sleep suspends loading and preserves a prepared slide in the deck for wake", async () => {
+  const { show, slides, loads, state } = harness([["a", 1600, 900], ["b", 1600, 900]]);
+  await show.prepare();
+  show.pause();
+  await show.prepare();
+  await show.showNext();
+  assert.deepEqual(slides, []);
+  assert.deepEqual(loads, ["a"]);
+  assert.equal(show.loaded.size, 0);
+  show.resume();
+  await show.showNext();
+  await show.showNext();
+  assert.deepEqual(slides, [["a"], ["b"]]);
+  assert.equal(state.catalogRequests, 1);
+});
+
+test("a late catalogue response from before sleep cannot replace a new wake session", async () => {
+  const { show, slides, loads, state } = harness([["a", 1600, 900], ["b", 1600, 900]]);
+  let finishOldCatalog, oldSignal;
+  show.loadCatalog = signal => new Promise(resolve => {
+    finishOldCatalog = resolve;
+    oldSignal = signal;
+  });
+  const oldShow = show.showNext();
+  show.pause();
+  assert.equal(oldSignal.aborted, true);
+  show.resume();
+  show.loadCatalog = async () => ({ status: "ok", photos: [state.catalog.photos[1]] });
+  await show.showNext();
+  finishOldCatalog({ status: "ok", photos: [state.catalog.photos[0]] });
+  await oldShow;
+  assert.deepEqual(show.photos.map(photo => photo.id), ["b"]);
+  assert.deepEqual(slides, [["b"]]);
+  assert.deepEqual(loads, ["b"]);
+});
+
+test("sleep cancels a portrait partner load without retries or a partial slide", async () => {
+  const { show, slides, statuses } = harness([["a", 900, 1600], ["b", 900, 1600], ["c", 1600, 900]]);
+  const calls = [];
+  let started;
+  const loadingPartner = new Promise(resolve => { started = resolve; });
+  const load = show.loadImage;
+  show.loadImage = (photo, signal) => {
+    calls.push(photo.id);
+    if (photo.id !== "b") return load(photo);
+    started();
+    return new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  };
+  const pending = show.showNext();
+  await loadingPartner;
+  show.pause();
+  await pending;
+  assert.deepEqual(calls, ["a", "b"]);
+  assert.deepEqual(slides, []);
+  assert.deepEqual(statuses, ["Loading photos…"]);
+  show.loadImage = load;
+  show.resume();
+  await show.showNext();
+  assert.deepEqual(slides, [["a", "b"]]);
+});
+
 test("broken photos are skipped and empty folders have a useful message", async () => {
   const { show, slides } = harness([["bad", 0, 0], ["good", 1600, 900]]);
   await show.showNext();

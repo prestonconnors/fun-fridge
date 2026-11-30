@@ -31,12 +31,25 @@
       this.nextRefresh = 0;
       this.prepared = null;
       this.showing = false;
+      this.session = new AbortController();
     }
 
-    async refreshCatalog() {
+    pause() {
+      this.session.abort();
+      this.prepared = null;
+      this.showing = false;
+      this.loaded.clear();
+    }
+
+    resume() {
+      if (this.session.signal.aborted) this.session = new AbortController();
+    }
+
+    async refreshCatalog(signal) {
       if (this.clock() < this.nextRefresh) return;
       try {
-        const catalog = await this.loadCatalog();
+        const catalog = await this.loadCatalog(signal);
+        signal.throwIfAborted();
         if (catalog.status === "unavailable") throw new Error("Photo folder unavailable");
         const photos = catalog.photos || [];
         const oldIds = new Set(this.photos.map(photo => photo.id));
@@ -55,53 +68,59 @@
           : CATALOG_REFRESH_MS;
         this.nextRefresh = this.clock() + (catalog.status === "stale" ? Math.min(delay, CATALOG_RETRY_MS) : delay);
       } catch (error) {
+        signal.throwIfAborted();
         this.nextRefresh = this.clock() + CATALOG_RETRY_MS;
         if (!this.photos.length) throw error;
       }
     }
 
-    async takePhoto(accept = () => true) {
-      for (const photo of this.queue.slice(0, 8)) {
+    async findPhoto(candidates, signal, accept = () => true) {
+      signal.throwIfAborted();
+      for (const photo of candidates.slice(0, 8)) {
         let loaded = this.loaded.get(photo.id);
         try {
           if (!loaded) {
-            const image = await this.loadImage(photo);
+            const image = await this.loadImage(photo, signal);
+            signal.throwIfAborted();
             loaded = { photo, image, portrait: image.naturalHeight > image.naturalWidth };
             this.loaded.set(photo.id, loaded);
             while (this.loaded.size > 6) this.loaded.delete(this.loaded.keys().next().value);
           }
         } catch (_error) {
+          signal.throwIfAborted();
           this.queue = this.queue.filter(candidate => candidate.id !== photo.id);
           continue;
         }
         if (!accept(loaded)) continue;
-        this.queue = this.queue.filter(candidate => candidate.id !== photo.id);
         return loaded;
       }
       return null;
     }
 
-    async buildSlide() {
-      await this.refreshCatalog();
+    async buildSlide(signal) {
+      await this.refreshCatalog(signal);
+      signal.throwIfAborted();
       if (!this.photos.length) {
         const error = new Error("No photos");
         error.empty = true;
         throw error;
       }
       if (!this.queue.length) this.queue = shufflePhotos(this.photos, this.previousIds, this.random);
-      const first = await this.takePhoto();
+      const first = await this.findPhoto(this.queue, signal);
       if (!first) throw new Error("Photo previews unavailable");
       const slide = [first];
       if (first.portrait) {
-        const second = await this.takePhoto(candidate => candidate.portrait);
+        const partners = this.queue.filter(photo => photo.id !== first.photo.id);
+        const second = await this.findPhoto(partners, signal, candidate => candidate.portrait);
         if (second) slide.push(second);
       }
       return slide;
     }
 
     prepare() {
+      if (this.session.signal.aborted) return Promise.resolve(null);
       if (!this.prepared) {
-        this.prepared = this.buildSlide();
+        this.prepared = this.buildSlide(this.session.signal);
         // Preloading can fail before the Photos page is visible.
         this.prepared.catch(() => {});
       }
@@ -109,19 +128,27 @@
     }
 
     async showNext() {
-      if (this.showing) return;
+      const { signal } = this.session;
+      if (signal.aborted || this.showing) return;
       this.showing = true;
       if (!this.previousIds.length) this.setStatus("Loading photos…");
       try {
         const slide = await this.prepare();
-        this.previousIds = slide.map(item => item.photo.id);
+        if (signal.aborted) return;
         this.render(slide);
+        // Only remove photos after display. Sleep can interrupt a prepared slide.
+        this.previousIds = slide.map(item => item.photo.id);
+        this.queue = this.queue.filter(photo => !this.previousIds.includes(photo.id));
         this.setStatus("");
       } catch (error) {
-        this.setStatus(error.empty ? "Add pictures to your Fridge Pics folder" : "Photos temporarily unavailable");
+        if (!signal.aborted) {
+          this.setStatus(error.empty ? "Add pictures to your Fridge Pics folder" : "Photos temporarily unavailable");
+        }
       } finally {
-        this.prepared = null;
-        this.showing = false;
+        if (!signal.aborted) {
+          this.prepared = null;
+          this.showing = false;
+        }
       }
     }
   }
