@@ -31,11 +31,14 @@ const elements = {
 };
 
 async function fetchJson(path, signal, timeoutMs) {
+  signal.throwIfAborted();
   const controller = new AbortController();
-  const abort = () => controller.abort();
-  if (signal.aborted) abort();
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  const abort = () => {
+    window.clearTimeout(timeout);
+    controller.abort();
+  };
   signal.addEventListener("abort", abort, { once: true });
-  const timeout = window.setTimeout(abort, timeoutMs);
   try {
     const response = await fetch(path, {
       cache: "no-store",
